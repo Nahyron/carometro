@@ -58,6 +58,34 @@ if ($action === 'get_session') {
     res(['success' => true, 'logged_in' => true, 'professor' => $_SESSION['professor']]);
 }
 
+// ── REGISTER PROFESSOR ───────────────────────────────────────
+if ($action === 'register_professor') {
+    $body = getBody();
+    $nome  = trim($body['nome'] ?? '');
+    $email = trim($body['email'] ?? '');
+    $senha = trim($body['senha'] ?? '');
+    $turma = trim($body['turma'] ?? '');
+
+    if (!$nome || !$email || !$senha || !$turma) {
+        res(['success' => false, 'message' => 'Preencha todos os campos.']);
+    }
+
+    $senhaHash = password_hash($senha, PASSWORD_DEFAULT);
+
+    $stmt = $conn->prepare("INSERT INTO professors (nome, email, senha, turma) VALUES (?, ?, ?, ?)");
+    $stmt->bind_param('ssss', $nome, $email, $senhaHash, $turma);
+    try {
+        $stmt->execute();
+        $stmt->close();
+        res(['success' => true, 'message' => 'Professor cadastrado com sucesso!']);
+    } catch (mysqli_sql_exception $e) {
+        if ($e->getCode() === 1062) {
+            res(['success' => false, 'message' => 'Este e-mail já está cadastrado.']);
+        }
+        res(['success' => false, 'message' => 'Erro ao cadastrar.']);
+    }
+}
+
 // ── GUARD: Rotas abaixo exigem login ─────────────────────────
 if (!isset($_SESSION['professor'])) {
     http_response_code(401);
@@ -260,9 +288,34 @@ if ($action === 'end_class') {
 
 // ── LIST GROUPS ──────────────────────────────────────────────
 if ($action === 'list_groups') {
-    $result = $conn->query("SELECT * FROM groups ORDER BY nome ASC");
-    $rows = $result->fetch_all(MYSQLI_ASSOC);
-    res($rows);
+    $rows = [];
+    
+    // 1. Turmas da tabela groups
+    $resGroups = $conn->query("SELECT id, nome FROM groups");
+    if ($resGroups) {
+        while ($g = $resGroups->fetch_assoc()) {
+            $rows[$g['nome']] = $g;
+        }
+    }
+
+    // 2. Turmas cadastradas na tabela professors
+    $resProf = $conn->query("SELECT id, turma FROM professors WHERE turma IS NOT NULL AND turma != ''");
+    if ($resProf) {
+        $fakeId = -1;
+        while ($p = $resProf->fetch_assoc()) {
+            if (!isset($rows[$p['turma']])) {
+                // Se a turma não está na tabela groups, usa um id fictício negativo
+                $rows[$p['turma']] = ['id' => $fakeId--, 'nome' => $p['turma']];
+            }
+        }
+    }
+
+    $final = array_values($rows);
+    usort($final, function($a, $b) {
+        return strcmp($a['nome'], $b['nome']);
+    });
+
+    res($final);
 }
 
 // ── ADD GROUP ───────────────────────────────────────────────

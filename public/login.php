@@ -70,7 +70,10 @@ if (isset($_SESSION['professor'])) {
     </form>
 
     <div class="login-footer">
-        Sistema de Presença por Reconhecimento Facial &nbsp;·&nbsp; Carômetro
+        <p style="margin-bottom: 12px; font-size: 14px; color: #555;">
+            Não tem uma conta? <a href="cadastro_professor.php" style="color: #2563eb; font-weight: 600; text-decoration: none;">Cadastre-se</a>
+        </p>
+        <span style="font-size: 12px; color: #9ca3af;">Sistema de Presença por Reconhecimento Facial &nbsp;·&nbsp; Carômetro</span>
     </div>
 </div>
 

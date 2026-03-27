@@ -22,9 +22,6 @@ if (!isset($_SESSION['professor'])) {
     <!-- Sidebar -->
     <nav>
         <div class="senai-logo">SENAI</div>
-        <div style="padding: 0 20px; color: #888; font-size: 0.9rem; margin-bottom: 1rem;">
-            <?= htmlspecialchars($_SESSION["professor"]["nome"]) ?>
-        </div>
         <ul class="nav-links">
             <li class="active" onclick="showSection('chamada')" title="Chamada da Aula">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -64,6 +61,7 @@ if (!isset($_SESSION['professor'])) {
         <header>
             <h1 id="page-title">Chamada</h1>
             <div class="top-bar-actions">
+                <span style="color: #444; font-size: 1rem; margin-right: 15px;">Bem-vindo, <strong><?= htmlspecialchars($_SESSION["professor"]["nome"]) ?></strong></span>
                 <button id="btn-start-class" class="btn-primary" onclick="toggleClass()">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/>
