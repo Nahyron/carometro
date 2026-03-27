@@ -79,7 +79,7 @@ function startRecognitionLoop() {
         faceapi.matchDimensions(canvas, dynamicSize);
 
         try {
-            const detections = await faceapi.detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ scoreThreshold: 0.3 }))
+            const detections = await faceapi.detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ scoreThreshold: 0.15 })) // Mais sensível
                 .withFaceLandmarks()
                 .withFaceDescriptors();
 
@@ -96,7 +96,10 @@ function startRecognitionLoop() {
                     try {
                         if (window.knownStudentsCache && window.knownStudentsCache.length > 0) {
                             let bestMatch = null;
-                            let minDistance = 0.55; // Limiar mais permissivo (antes 0.50)
+                            let minDistance = 0.45; // MAIS PRECISO (antes 0.55)
+                            
+                            // Adiciona log se detectar algo mas não casar
+                            if (detections.length > 0) console.log("Rosto detectado, comparando...");
 
                             window.knownStudentsCache.forEach(student => {
                                 if (student.face_descriptor) {

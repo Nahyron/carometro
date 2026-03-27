@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<turma>
+    <aluno>
+        <nome>João Silva</nome>
+        <matricula>2023001</matricula>
+        <turma>Turma A</turma>
+    </aluno>
+    <aluno>
+        <nome>Maria Oliveira</nome>
+        <matricula>2023002</matricula>
+        <turma>Turma A</turma>
+    </aluno>
+    <aluno>
+        <nome>Pedro Santos</nome>
+        <matricula>2023003</matricula>
+        <turma></turma> <!-- Se vazio, usará a turma selecionada no modal -->
+    </aluno>
+</turma>

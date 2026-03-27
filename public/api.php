@@ -1,43 +1,64 @@
 <?php
-
 /**
- * Roteador Central da API — Carômetro
- * Rotas protegidas exigem sessão PHP válida, exceto /login e /logout.
+ * API Central do Carômetro — Monolito PHP Puro.
+ * Todas as rotas em um único arquivo, sem classes.
  */
 
-require_once __DIR__ . '/../config/config.php';
-if (file_exists(__DIR__ . '/../vendor/autoload.php'))
-    require_once __DIR__ . '/../vendor/autoload.php';
-require_once __DIR__ . '/../config/autoload.php';
+if (session_status() === PHP_SESSION_NONE) session_start();
 
-use App\Config\Database;
-use App\Controllers\{StudentController, AuthController, ClassSessionController};
+require_once __DIR__ . '/../config/db.php';
 
-// Inicia sessão antes de qualquer output
-if (session_status() === PHP_SESSION_NONE)
-    session_start();
+header('Content-Type: application/json; charset=utf-8');
 
-header('Content-Type: application/json');
-
-function res($data)
-{
-    echo json_encode($data);
+function res($data) {
+    echo json_encode($data, JSON_UNESCAPED_UNICODE);
     exit;
+}
+
+function getBody() {
+    return json_decode(file_get_contents('php://input'), true) ?? [];
 }
 
 $action = $_GET['action'] ?? '';
 
-// ── Rotas de autenticação (não precisam de DB) ────────────────────
-$auth = new AuthController();
+// ── LOGIN ────────────────────────────────────────────────────
+if ($action === 'login') {
+    $body  = getBody();
+    $email = trim($body['email'] ?? '');
+    $senha = trim($body['senha'] ?? '');
 
-if ($action === 'login')
-    res($auth->login(json_decode(file_get_contents('php://input'), true) ?? []));
-if ($action === 'logout')
-    res($auth->logout());
-if ($action === 'get_session')
-    res($auth->getSession());
+    if (!$email || !$senha) res(['success' => false, 'message' => 'Preencha todos os campos.']);
 
-// ── Guard: todas as demais rotas exigem autenticação ────────────
+    $stmt = $conn->prepare("SELECT id, nome, email, senha, turma FROM professors WHERE email = ?");
+    $stmt->bind_param('s', $email);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    $prof   = $result->fetch_assoc();
+    $stmt->close();
+
+    if (!$prof || !password_verify($senha, $prof['senha'])) {
+        res(['success' => false, 'message' => 'Credenciais inválidas.']);
+    }
+
+    unset($prof['senha']);
+    $_SESSION['professor'] = $prof;
+    res(['success' => true, 'professor' => $prof]);
+}
+
+// ── LOGOUT ───────────────────────────────────────────────────
+if ($action === 'logout') {
+    $_SESSION = [];
+    session_destroy();
+    res(['success' => true, 'message' => 'Sessão encerrada.']);
+}
+
+// ── GET SESSION ──────────────────────────────────────────────
+if ($action === 'get_session') {
+    if (!isset($_SESSION['professor'])) res(['success' => false, 'logged_in' => false]);
+    res(['success' => true, 'logged_in' => true, 'professor' => $_SESSION['professor']]);
+}
+
+// ── GUARD: Rotas abaixo exigem login ─────────────────────────
 if (!isset($_SESSION['professor'])) {
     http_response_code(401);
     res(['success' => false, 'message' => 'Não autenticado.']);
@@ -45,68 +66,270 @@ if (!isset($_SESSION['professor'])) {
 
 $prof = $_SESSION['professor'];
 
-// ── Rotas que precisam de DB ─────────────────────────────────────
-try {
-    $db = (new Database())->getConnection();
+// ── LIST STUDENTS ────────────────────────────────────────────
+if ($action === 'list_students') {
+    $stmt = $conn->prepare("SELECT id, nome, matricula, turma, face_descriptor, status FROM students WHERE turma = ? AND status = 'ativo' ORDER BY nome ASC");
+    $stmt->bind_param('s', $prof['turma']);
+    $stmt->execute();
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    res($rows);
+}
 
-    $student = new StudentController($db);
-    $session = new ClassSessionController($db);
+// ── REGISTER STUDENT ─────────────────────────────────────────
+if ($action === 'register_student') {
+    $body = getBody();
+    $nome      = trim($body['name'] ?? '');
+    $matricula = trim($body['registration'] ?? '');
+    $faceDesc  = $body['face_descriptor'] ?? null;
+    $turma     = $prof['turma'];
 
-    switch ($action) {
+    if (!$nome || !$matricula) res(['success' => false, 'message' => 'Nome e matrícula são obrigatórios.']);
 
-        // ── Alunos ─────────────────────────────────────────────
-        case 'list_students':
-            res($student->listByTurma($prof['turma']));
-            break;
+    $stmt = $conn->prepare("INSERT INTO students (nome, matricula, turma, face_descriptor) VALUES (?, ?, ?, ?)");
+    $stmt->bind_param('ssss', $nome, $matricula, $turma, $faceDesc);
 
-        case 'register_student':
-            $data = json_decode(file_get_contents('php://input'), true) ?? [];
-            // Força a turma do professor logado (não aceita do cliente)
-            $data['turma'] = $prof['turma'];
-            res($student->register($data));
-            break;
-
-        case 'delete_student':
-            res($student->delete((int)($_GET['id'] ?? 0)));
-            break;
-
-        // ── Sessão de Aula ─────────────────────────────────────
-        case 'start_class':
-            $data = json_decode(file_get_contents('php://input'), true) ?? [];
-            if (empty($data['nome_aula']))
-                res(['success' => false, 'message' => 'Nome obrigatório.']);
-            res($session->startSession($prof['id'], $prof['turma'], $data['nome_aula']));
-            break;
-
-        case 'get_active_session':
-            res($session->getActiveSession($prof['id']));
-            break;
-
-        case 'get_attendance':
-            res($session->getAttendance((int)($_GET['session_id'] ?? 0)));
-            break;
-
-        case 'mark_present':
-            $data = json_decode(file_get_contents('php://input'), true) ?? [];
-            res($session->markPresent((int)($data['session_id'] ?? 0), (int)($data['student_id'] ?? 0)));
-            break;
-
-        case 'end_class':
-            $data = json_decode(file_get_contents('php://input'), true) ?? [];
-            res($session->closeSession((int)($data['session_id'] ?? 0), $prof['id']));
-            break;
-
-        case 'get_history':
-            res($session->getHistory($prof['id']));
-            break;
-
-        default:
-            http_response_code(400);
-            res(['error' => 'Ação inválida.']);
-            break;
+    try {
+        $ok = $stmt->execute();
+        $stmt->close();
+        res(['success' => true, 'message' => 'Aluno cadastrado!']);
+    } catch (mysqli_sql_exception $e) {
+        if ($e->getCode() === 1062) {
+            res(['success' => false, 'message' => "Matrícula '$matricula' já cadastrada."]);
+        }
+        res(['success' => false, 'message' => 'Erro ao cadastrar.']);
     }
 }
-catch (Throwable $e) {
-    http_response_code(500);
-    res(['success' => false, 'message' => $e->getMessage()]);
+
+// ── DELETE STUDENT ───────────────────────────────────────────
+if ($action === 'delete_student') {
+    $id = (int)($_GET['id'] ?? 0);
+    if (!$id) res(['success' => false, 'message' => 'ID inválido.']);
+
+    $stmt = $conn->prepare("DELETE FROM students WHERE id = ?");
+    $stmt->bind_param('i', $id);
+    $ok = $stmt->execute();
+    $stmt->close();
+    res(['success' => $ok, 'message' => $ok ? 'Aluno excluído.' : 'Erro ao excluir.']);
 }
+
+// ── START CLASS ──────────────────────────────────────────────
+if ($action === 'start_class') {
+    // Bloqueia domingos
+    if (date('w') == 0) {
+        res(['success' => false, 'message' => 'Não é permitido iniciar aula aos domingos.']);
+    }
+
+    // Verifica se já tem aula ativa
+    $stmt = $conn->prepare("SELECT id FROM class_sessions WHERE professor_id = ? AND status = 'ativa' LIMIT 1");
+    $stmt->bind_param('i', $prof['id']);
+    $stmt->execute();
+    $existing = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+
+    if ($existing) {
+        res(['success' => false, 'message' => 'Já existe uma aula ativa.', 'session_id' => $existing['id']]);
+    }
+
+    $body     = getBody();
+    $nomeAula = trim($body['nome_aula'] ?? '');
+    $turma    = trim($body['turma'] ?? $prof['turma']); // Usa turma do modal ou a padrão do prof
+
+    if (!$nomeAula) res(['success' => false, 'message' => 'Nome da aula é obrigatório.']);
+
+    $today = date('Y-m-d');
+    $hora  = date('H:i:s');
+
+    $stmt = $conn->prepare("INSERT INTO class_sessions (professor_id, turma, nome_aula, data_aula, hora_inicio) VALUES (?, ?, ?, ?, ?)");
+    $stmt->bind_param('issss', $prof['id'], $turma, $nomeAula, $today, $hora);
+    if (!$stmt->execute()) res(['success' => false, 'message' => 'Erro ao criar aula.']);
+    $sessionId = $conn->insert_id;
+    $stmt->close();
+
+    // Insere todos os alunos da TURMA SELECIONADA com status N/A
+    $alunos = $conn->query("SELECT id FROM students WHERE turma = '{$conn->real_escape_string($turma)}' AND status = 'ativo'");
+    $total = 0;
+    if ($alunos && $alunos->num_rows > 0) {
+        $stmtAtt = $conn->prepare("INSERT INTO attendance (session_id, student_id, status) VALUES (?, ?, 'N/A')");
+        while ($a = $alunos->fetch_assoc()) {
+            $stmtAtt->bind_param('ii', $sessionId, $a['id']);
+            $stmtAtt->execute();
+            $total++;
+        }
+        $stmtAtt->close();
+    }
+
+    res(['success' => true, 'session_id' => $sessionId, 'message' => "Aula iniciada com $total alunos na $turma."]);
+}
+
+// ── GET ACTIVE SESSION ───────────────────────────────────────
+if ($action === 'get_active_session') {
+    $stmt = $conn->prepare("SELECT * FROM class_sessions WHERE professor_id = ? AND status = 'ativa' LIMIT 1");
+    $stmt->bind_param('i', $prof['id']);
+    $stmt->execute();
+    $session = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    res(['success' => !!$session, 'active' => !!$session, 'session' => $session]);
+}
+
+// ── GET ATTENDANCE ───────────────────────────────────────────
+if ($action === 'get_attendance') {
+    $sessionId = (int)($_GET['session_id'] ?? 0);
+    if (!$sessionId) res(['success' => false, 'message' => 'Session ID inválido.']);
+
+    $stmt = $conn->prepare("
+        SELECT s.id as student_id, s.nome, s.matricula, a.status, a.horario_entrada
+        FROM attendance a
+        JOIN students s ON s.id = a.student_id
+        WHERE a.session_id = ?
+        ORDER BY s.nome ASC
+    ");
+    $stmt->bind_param('i', $sessionId);
+    $stmt->execute();
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    res(['success' => true, 'attendance' => $rows]);
+}
+
+// ── MARK PRESENT (via facial) ────────────────────────────────
+if ($action === 'mark_present') {
+    $body      = getBody();
+    $sessionId = (int)($body['session_id'] ?? 0);
+    $studentId = (int)($body['student_id'] ?? 0);
+
+    if (!$sessionId || !$studentId) res(['success' => false, 'message' => 'Dados inválidos.']);
+
+    // Busca hora de início da aula para validar atraso
+    $stmtS = $conn->prepare("SELECT hora_inicio FROM class_sessions WHERE id = ?");
+    $stmtS->bind_param('i', $sessionId);
+    $stmtS->execute();
+    $resS = $stmtS->get_result()->fetch_assoc();
+    $stmtS->close();
+
+    $horaInicio = $resS['hora_inicio'] ?? date('H:i:s');
+    $agora = time();
+    $inicioTs = strtotime(date('Y-m-d ') . $horaInicio);
+    $diffMin = ($agora - $inicioTs) / 60;
+
+    $status = ($diffMin > 10) ? 'atrasado' : 'presente';
+    $hora = date('H:i:s');
+
+    $stmt = $conn->prepare("UPDATE attendance SET status = ?, horario_entrada = ? WHERE session_id = ? AND student_id = ? AND status = 'N/A'");
+    $stmt->bind_param('ssii', $status, $hora, $sessionId, $studentId);
+    $stmt->execute();
+    $ok = $stmt->affected_rows > 0;
+    $stmt->close();
+
+    res(['success' => true, 'updated' => $ok, 'message' => $ok ? ($status == 'atrasado' ? 'Atraso registrado!' : 'Presente!') : 'Já registrado.']);
+}
+
+// ── TOGGLE STATUS (professor manual) ─────────────────────────
+if ($action === 'toggle_status') {
+    $body      = getBody();
+    $sessionId = (int)($body['session_id'] ?? 0);
+    $studentId = (int)($body['student_id'] ?? 0);
+    $newStatus = $body['status'] ?? '';
+
+    $allowed = ['N/A', 'presente', 'falta', 'atrasado'];
+    if (!in_array($newStatus, $allowed)) res(['success' => false, 'message' => 'Status inválido.']);
+    if (!$sessionId || !$studentId) res(['success' => false, 'message' => 'Dados inválidos.']);
+
+    $hora = ($newStatus === 'presente') ? date('H:i:s') : null;
+
+    $stmt = $conn->prepare("UPDATE attendance SET status = ?, horario_entrada = ? WHERE session_id = ? AND student_id = ?");
+    $stmt->bind_param('ssii', $newStatus, $hora, $sessionId, $studentId);
+    $stmt->execute();
+    $stmt->close();
+    res(['success' => true, 'message' => "Status alterado para $newStatus."]);
+}
+
+// ── END CLASS ────────────────────────────────────────────────
+if ($action === 'end_class') {
+    $body      = getBody();
+    $sessionId = (int)($body['session_id'] ?? 0);
+    if (!$sessionId) res(['success' => false, 'message' => 'Session ID inválido.']);
+
+    $hora = date('H:i:s');
+    $stmt = $conn->prepare("UPDATE class_sessions SET status = 'encerrada', hora_fim = ? WHERE id = ? AND professor_id = ? AND status = 'ativa'");
+    $stmt->bind_param('sii', $hora, $sessionId, $prof['id']);
+    $stmt->execute();
+    $ok = $stmt->affected_rows > 0;
+    $stmt->close();
+    res(['success' => $ok, 'message' => $ok ? 'Aula encerrada.' : 'Nenhuma aula ativa encontrada.']);
+}
+
+// ── LIST GROUPS ──────────────────────────────────────────────
+if ($action === 'list_groups') {
+    $result = $conn->query("SELECT * FROM groups ORDER BY nome ASC");
+    $rows = $result->fetch_all(MYSQLI_ASSOC);
+    res($rows);
+}
+
+// ── ADD GROUP ───────────────────────────────────────────────
+if ($action === 'add_group') {
+    $body = getBody();
+    $nome = trim($body['nome'] ?? '');
+    if (!$nome) res(['success' => false, 'message' => 'Nome da turma é obrigatório.']);
+
+    $stmt = $conn->prepare("INSERT INTO groups (nome) VALUES (?)");
+    $stmt->bind_param('s', $nome);
+    try {
+        $ok = $stmt->execute();
+        $stmt->close();
+        res(['success' => true, 'message' => 'Turma cadastrada!']);
+    } catch (mysqli_sql_exception $e) {
+        res(['success' => false, 'message' => 'Turma já existe ou erro no banco.']);
+    }
+}
+
+// ── IMPORT STUDENTS CSV ──────────────────────────────────────
+if ($action === 'import_students_csv') {
+    if (!isset($_FILES['file'])) res(['success' => false, 'message' => 'Nenhum arquivo enviado.']);
+
+    $handle = fopen($_FILES['file']['tmp_name'], 'r');
+    if (!$handle) res(['success' => false, 'message' => 'Erro ao ler arquivo.']);
+
+    $turmaPadrao = trim($_POST['turma'] ?? $prof['turma']);
+    $successCount = 0;
+    $errors = [];
+
+    $stmt = $conn->prepare("INSERT INTO students (nome, matricula, turma) VALUES (?, ?, ?)");
+
+    // Pula cabeçalho se existir (detecta 'nome' ou 'matricula')
+    $firstRow = fgetcsv($handle, 1000, ';'); // Tenta ponto e vírgula comum em Excel BR
+    if (!$firstRow) res(['success' => false, 'message' => 'Arquivo vazio.']);
+
+    if (strpos(strtolower($firstRow[0] ?? ''), 'nome') === false) {
+        rewind($handle); // Não é cabeçalho, volta pro início
+    }
+
+    while (($row = fgetcsv($handle, 1000, ';')) !== FALSE) {
+        if (count($row) < 2) continue; // Pula linhas vazias
+
+        $nome = trim($row[0] ?? '');
+        $matricula = trim($row[1] ?? '');
+        $turma = trim($row[2] ?? '');
+        if (!$turma) $turma = $turmaPadrao;
+
+        if (!$nome || !$matricula) continue;
+
+        $stmt->bind_param('sss', $nome, $matricula, $turma);
+        try {
+            if ($stmt->execute()) $successCount++;
+        } catch (mysqli_sql_exception $e) {
+            $errors[] = "Erro ao importar $nome ($matricula): " . ($e->getCode() == 1062 ? "Duplicado" : $e->getMessage());
+        }
+    }
+    fclose($handle);
+    $stmt->close();
+
+    res([
+        'success' => true,
+        'message' => "Importação concluída: $successCount alunos importados.",
+        'errors' => $errors
+    ]);
+}
+
+// ── FALLBACK ─────────────────────────────────────────────────
+http_response_code(400);
+res(['success' => false, 'message' => 'Ação inválida.']);
